@@ -365,14 +365,43 @@ def neighbours(values, current, fmt, hub, count=6):
     return "".join(f'<a href="{hub}{fmt(v)[1]}/">{fmt(v)[0]}</a>' for v in near)
 
 
-def state_links(base_path, states):
+def state_table(h, states, amount_text):
+    """One table with take-home in every state, plus a short summary that differs per wage."""
     if not states:
         return ""
-    chips = "".join(f'<a href="{base_path}{s["slug"]}/">{escape(s["name"])}</a>' for s in states)
+    annual = h * HOURS_PER_YEAR
+    net_us, *_ = take_home(annual)
+    rows_data = []
+    for st_ in states:
+        net, fed, fica, st = take_home(annual, st_)
+        rows_data.append((st_, net, st))
+    taxed = [r for r in rows_data if r[2] > 0]
+    highest = max(taxed, key=lambda r: r[2]) if taxed else None
+    lowest_taxed = min(taxed, key=lambda r: r[2]) if taxed else None
+    no_tax = [r[0]["name"] for r in rows_data if r[2] == 0]
+    local = any(r[0].get("local_income_tax") for r in rows_data)
+    spread = (highest[2] - 0) if highest else 0
+    summary = (f"On {amount_text}, state income tax ranges from nothing in {len(no_tax)} states ({', '.join(no_tax[:-1])} and {no_tax[-1]}) "
+               f"to about <strong>{money(highest[2])}</strong> a year in {highest[0]['name']} — a spread of {money(spread / 12)} a month in take-home pay. "
+               f"The lightest state tax on this income among states that have one is {lowest_taxed[0]['name']} at {money(lowest_taxed[2])}."
+               if highest and no_tax else "")
+    rows = []
+    for st_, net, st in rows_data:
+        flag = "*" if st_.get("local_income_tax") else ""
+        rows.append(f'<tr id="{st_["slug"]}"><th scope="row">{escape(st_["name"])}{flag}</th><td>{money(st) if st else "—"}</td>'
+                    f'<td>{money(net)}</td><td>{money(net / 12)}</td><td>{pct((annual - net) / annual) if annual else "0%"}</td></tr>')
     return f"""
-        <h2>After taxes in your state</h2>
-        <p>State income tax ranges from nothing to over 10%. Pick a state for the full take-home picture:</p>
-        <nav class="chips">{chips}</nav>"""
+        <h2 id="states">{amount_text.capitalize()} after taxes in every state</h2>
+        <p>{summary} Federal taxes alone leave {money(net_us)} a year; the table adds each state's income tax for a single filer taking the standard deduction.</p>
+        <div class="table-wrap">
+        <table class="grid states">
+            <thead><tr><th scope="col">State</th><th scope="col">State tax</th><th scope="col">Take-home / yr</th><th scope="col">Per month</th><th scope="col">Total tax rate</th></tr></thead>
+            <tbody>
+{chr(10).join(rows)}
+            </tbody>
+        </table>
+        </div>
+        <p class="fine">{'* Local or city income taxes are common in this state and are not included. ' if local else ''}Estimates for tax year {STATES_TAX_YEAR}; see the <a href="/methodology/">methodology</a> for sources and assumptions.</p>"""
 
 
 def webpage_ld(title, description, path):
@@ -405,7 +434,7 @@ def hourly_page(h, all_hourly, annual_values, occupations, states):
         <h2>How long does it take to earn…</h2>
         <p>At {rate_text(h)} an hour you earn about <strong>{money(h / 60, cents=True)} a minute</strong>, so it takes:</p>
 {time_to_earn_list(h)}
-{state_links(path, states)}
+{state_table(h, states, f'{rate_text(h)} an hour')}
         <h2>Nearby wages</h2>
         <nav class="chips">{neighbours(all_hourly, h, lambda v: (rate_text(v) + "/hr", slug_for_rate(v)), "/hourly/")}</nav>
         <p>Or flip it around: <a href="/salary/{closest_salary}/">{money(closest_salary)} a year is how much an hour?</a></p>
@@ -447,7 +476,7 @@ def salary_page(a, all_annual, hourly_values, occupations, states):
         <h2>How long does it take to earn…</h2>
         <p>On {money(a)} a year you earn about <strong>{money(h / 60, cents=True)} a minute</strong> while working, so it takes:</p>
 {time_to_earn_list(h)}
-{state_links(path, states)}
+{state_table(h, states, f'{money(a)} a year')}
         <h2>Nearby salaries</h2>
         <nav class="chips">{neighbours(all_annual, a, lambda v: (money(v), str(v)), "/salary/")}</nav>
         <p>Or flip it around: <a href="/hourly/{slug_for_rate(closest_hourly)}/">{rate_text(closest_hourly)} an hour is how much a year?</a></p>
@@ -492,75 +521,6 @@ def period_page(amount, kind, all_values, annual_values, occupations):
                  f"{money(h, cents=True)} an hour · about {money(net / per_year)} {noun} after federal tax")
     write(path, shell(path=path, title=title, description=description, body=body, json_ld=webpage_ld(title, description, path), og=og,
                       breadcrumbs=[("Live Salary", "/"), (hub_name, f"/{kind}/"), (f"{money(amount)} {noun}", path)]))
-    return path
-
-
-# ---------- State pages ----------
-
-def state_tax_table(state):
-    note = (" " + escape(state["note"])) if state.get("note") else ""
-    ded = state.get("standard_deduction_single") or 0
-    ded_text = f" after a {money(ded)} standard deduction" if ded else ""
-    if state["tax_type"] == "none":
-        return f"<p>{state['name']} does not tax wage income.{note}</p>"
-    if state["tax_type"] == "flat":
-        rate = state["brackets_single"][0][1]
-        return f"<p>{state['name']} has a <strong>flat {rate * 100:.2f}%</strong> income tax{ded_text}.{note}</p>"
-    rows, lower = [], 0
-    for upper, rate in state["brackets_single"]:
-        rng = f"{money(lower)} – {money(upper)}" if upper else f"over {money(lower)}"
-        rows.append(f"<tr><th scope=\"row\">{rng}</th><td>{rate * 100:.2f}%</td></tr>")
-        lower = upper or lower
-    return f"""
-        <p>{state['name']} uses progressive brackets on taxable income{ded_text}.{note}</p>
-        <table class="grid">
-            <thead><tr><th scope="col">Taxable income (single)</th><th scope="col">Rate</th></tr></thead>
-            <tbody>
-{chr(10).join(rows)}
-            </tbody>
-        </table>"""
-
-
-def state_page(kind, value, state, states, occupations):
-    """kind is 'hourly' or 'salary'; value is the rate or the annual amount."""
-    if kind == "hourly":
-        h, annual = value, value * HOURS_PER_YEAR
-        amount_text, amount_title = f"{rate_text(h)} an hour", f"{rate_text(h)} an Hour"
-        parent_path, parent_name = f"/hourly/{slug_for_rate(h)}/", f"{rate_text(h)} an hour"
-    else:
-        annual, h = value, value / HOURS_PER_YEAR
-        amount_text, amount_title = f"{money(annual)} a year", f"{money(annual)} a Year"
-        parent_path, parent_name = f"/salary/{annual}/", f"{money(annual)} a year"
-    path = f"{parent_path}{state['slug']}/"
-    net, fed, fica, st = take_home(annual, state)
-    net_us, *_ = take_home(annual)
-    name = state["name"]
-    title = f"{amount_title} After Taxes in {name}: {money(net)} Take-Home ({money(net / 12)}/month) | Live Salary"
-    description = (f"{amount_text.capitalize()} in {name} is about {money(net)} a year after federal and state taxes — {money(net / 12)} a month, "
-                   f"{money(net / 26)} every two weeks. {name} income tax: {money(st)}. Compared with the state minimum wage and median income.")
-    vs_min = h / state["min_wage"]
-    mhi = state.get("median_household_income")
-    mhi_line = (f" The median <em>household</em> income in {name} is about {money(mhi)} (US: {money(US_MEDIAN_HOUSEHOLD_INCOME)}), so {amount_text} from one earner is "
-                f"{pct(annual / mhi)} of a typical household's income here." if mhi else "")
-    local = f" Many {name} residents also pay a local income tax on top of this, which isn't included." if state.get("local_income_tax") else ""
-    body = f"""
-        <h1>{amount_text.capitalize()} in {name} is about <span class="hl">{money(net)}</span> after taxes</h1>
-        <p class="lede">{money(annual)} a year before tax becomes roughly <strong>{money(net / 12)} a month</strong> in {name} after federal income tax, Social Security, Medicare and {name} state income tax{' (which is zero)' if st == 0 else f' of {money(st)}'}.{local}</p>
-{counter_block(h, label=f"Earning {amount_text} since you opened this page")}
-        <h2>Take-home pay in {name}</h2>
-{breakdown_table(h, state)}
-        <h2>{name} income tax on {amount_text}</h2>
-{state_tax_table(state)}
-        <p>Compared with a state with no income tax, living in {name} {'costs about ' + money(st) + ' a year on this income — ' + money(st / 12) + ' a month' if st > 0 else 'costs nothing extra in state income tax'}. Nationally (federal taxes only), take-home would be {money(net_us)}.</p>
-        <h2>How {amount_text} compares in {name}</h2>
-        <p>{amount_text.capitalize()} is <strong>{vs_min:.1f}×</strong> the {name} minimum wage of {rate_text(state['min_wage'])}{' (the federal rate)' if state['min_wage'] == FEDERAL_MIN_WAGE else ''} and {('above' if h > US_MEDIAN_HOURLY * 1.02 else 'below' if h < US_MEDIAN_HOURLY * 0.98 else 'right at')} the national median full-time wage of ${US_MEDIAN_HOURLY:.2f} an hour.{mhi_line}</p>
-        <h2>Other states</h2>
-        <nav class="chips">{''.join(f'<a href="{parent_path}{s["slug"]}/">{escape(s["name"])}</a>' for s in states if s["slug"] != state["slug"])}</nav>
-        <p>Back to <a href="{parent_path}">{parent_name} nationally</a>.</p>
-"""
-    og = f"hourly-{slug_for_rate(h)}" if kind == "hourly" else f"salary-{annual}"
-    write(path, shell(path=path, title=title, description=description, body=body, json_ld=webpage_ld(title, description, path), og=og,
-                      breadcrumbs=[("Live Salary", "/"), ("Hourly wages" if kind == "hourly" else "Salaries", f"/{kind}/"), (parent_name, parent_path), (name, path)]))
     return path
 
 
@@ -789,10 +749,10 @@ def trust_pages(people, occupations, states):
         </ul>
         <p>Not included: tax credits, itemized deductions, 401(k) or HSA contributions, health insurance premiums, filing jointly, dependants. Real take-home is usually a little higher for people with pre-tax benefits and credits, and lower for people with local taxes.</p>
         <h2>State taxes</h2>
-        <p>State pages add state income tax for tax year {states['_meta']['tax_year'] if states else 2025} using each state's single-filer brackets and standard deduction (or the closest equivalent where a state uses exemptions or credits instead). Local and city income taxes are not included; pages for states where they are common say so. Source: state revenue departments and the Tax Foundation's annual state tax survey{'; compiled ' + states['_meta']['compiled'] if states else ''}. Treat these as estimates good to a few hundred dollars a year, not a filing calculation.</p>
+        <p>The state table on each wage and salary page adds state income tax for tax year {states['_meta']['tax_year'] if states else 2025} using each state's single-filer brackets and standard deduction (or the closest equivalent where a state uses exemptions or credits instead). Local and city income taxes are not included; states where they are common are marked. Source: state revenue departments and the Tax Foundation's annual state tax survey{'; compiled ' + states['_meta']['compiled'] if states else ''}. Treat these as estimates good to a few hundred dollars a year, not a filing calculation.</p>
         <h2>Comparisons</h2>
         <ul>
-            <li><strong>Federal minimum wage:</strong> ${FEDERAL_MIN_WAGE} an hour (unchanged since 2009). State pages use the state minimum in effect in 2025.</li>
+            <li><strong>Federal minimum wage:</strong> ${FEDERAL_MIN_WAGE} an hour (unchanged since 2009). </li>
             <li><strong>US median wage:</strong> {money(US_MEDIAN_WEEKLY)} a week for full-time wage and salary workers (BLS, median usual weekly earnings, {US_MEDIAN_WEEKLY_LABEL}, not seasonally adjusted), treated as {money(US_MEDIAN_ANNUAL)} a year or ${US_MEDIAN_HOURLY:.2f} an hour.</li>
             <li><strong>Living wage:</strong> about ${LIVING_WAGE_SINGLE:.0f} an hour for a single adult with no children. MIT's Living Wage Calculator publishes county and state estimates, not a national one; its 2026 state figures for one adult range from roughly the low $20s to over $30 (California $30.48, Washington $26.59), so ${LIVING_WAGE_SINGLE:.0f} is used here as a rough national mid-point.</li>
             <li><strong>Median household income:</strong> {money(US_MEDIAN_HOUSEHOLD_INCOME)} nationally (Census {US_MEDIAN_HOUSEHOLD_LABEL} 1-year estimate); state figures on state pages are from the same release. Household income usually combines more than one earner, so it is not directly comparable with one person's pay.</li>
@@ -912,6 +872,7 @@ def write_sitemaps(groups):
 
 
 HOURLY_VALUES = []
+STATES_TAX_YEAR = 2025
 OCC_SOURCE = "US Bureau of Labor Statistics, OEWS"
 
 
@@ -924,6 +885,8 @@ def main():
     states_file = os.path.join(DATA, "states.json")
     states_data = json.load(open(states_file)) if os.path.exists(states_file) else None
     states = sorted(states_data["states"], key=lambda s: s["name"]) if states_data else []
+    global STATES_TAX_YEAR
+    STATES_TAX_YEAR = states_data["_meta"]["tax_year"] if states_data else 2025
 
     HOURLY_VALUES = hourly_values = sorted(wages["hourly"])
     annual_values = sorted(wages["annual"])
@@ -933,16 +896,12 @@ def main():
     for d in ("hourly", "salary", "monthly", "biweekly", "earns", "about", "methodology", "privacy", "contact", "embed", "sitemaps"):
         shutil.rmtree(os.path.join(ROOT, d), ignore_errors=True)
 
-    groups = {"pages": ["/"], "hourly": [], "salary": [], "periods": [], "earners": [], "states-hourly": [], "states-salary": []}
+    groups = {"pages": ["/"], "hourly": [], "salary": [], "periods": [], "earners": []}
 
     for h in hourly_values:
         groups["hourly"].append(hourly_page(h, hourly_values, annual_values, occupations, states))
-        for s in states:
-            groups["states-hourly"].append(state_page("hourly", h, s, states, occupations))
     for a in annual_values:
         groups["salary"].append(salary_page(a, annual_values, hourly_values, occupations, states))
-        for s in states:
-            groups["states-salary"].append(state_page("salary", a, s, states, occupations))
     for m in monthly_values:
         groups["periods"].append(period_page(m, "monthly", monthly_values, annual_values, occupations))
     for b in biweekly_values:

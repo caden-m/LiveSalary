@@ -90,6 +90,10 @@ body.page {
 .grid tbody th { font-weight: 400; color: var(--fg-2); }
 .grid td { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--fg); }
 .grid td + td, .grid th + th { text-align: right; }
+.table-wrap { overflow-x: auto; margin: 0 0 16px; -webkit-overflow-scrolling: touch; }
+.grid.states { margin: 0; min-width: 520px; }
+.grid.states th, .grid.states td { padding: 7px 10px; font-size: 0.86rem; white-space: nowrap; }
+.grid.states tbody tr:target { background: var(--bg-2, rgba(127,127,127,0.12)); }
 
 /* Lists and link chips */
 .ticks { list-style: none; padding: 0; margin: 0 0 12px; color: var(--fg-2); }
